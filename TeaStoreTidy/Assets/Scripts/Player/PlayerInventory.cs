@@ -1,19 +1,17 @@
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.Events;
 using UnityEngine.InputSystem;
 using UnityEngine.Rendering.HighDefinition;
 
 /// <summary>
-/// Handles picking up, carrying, cycling, dropping, and placing items.
+/// Handles inventory interaction, save restoration, and held-item presentation.
+/// Requires the existing CarryableItem, PlacementSpot, and HeldItemOverlayPass.
 /// </summary>
 [DisallowMultipleComponent]
 [RequireComponent(typeof(FirstPersonController))]
 public sealed class PlayerInventory : MonoBehaviour
 {
-    private InputActionAsset inputActions;
-    private Transform cameraTransform;
-    private FirstPersonController playerController;
-
     [Header("Interaction")]
     [SerializeField, Min(0.1f)] private float interactDistance = 3f;
     [SerializeField] private LayerMask interactLayers = ~0;
@@ -27,12 +25,84 @@ public sealed class PlayerInventory : MonoBehaviour
 
     [SerializeField] private Vector3 heldLocalEulerAngles;
 
-    [Header("Item Switch Feedback")]
-    [SerializeField, Min(0f)] private float swapPopHeight = 0.05f;
-    [SerializeField, Min(0f)] private float swapScalePulse = 0.03f;
-    [SerializeField, Min(0.01f)] private float swapAnimationDuration = 0.28f;
+    [Header("Pickup Animation")]
+    [SerializeField, Min(0.05f)] private float pickupDuration = 0.5f;
 
-    private int skillCapacityBonus;
+    [Tooltip("Height of the arc while an item travels into your hand.")]
+    [SerializeField, Min(0f)] private float pickupArcHeight = 0.18f;
+
+    [Tooltip("Fraction of the pickup animation spent travelling.")]
+    [SerializeField, Range(0.5f, 0.95f)]
+    private float pickupTravelFraction = 0.78f;
+
+    [SerializeField, Min(0f)] private float pickupLandingBounce = 0.035f;
+
+    [Tooltip("Small visual tilt during pickup.")]
+    [SerializeField] private Vector3 pickupTilt =
+        new Vector3(-12f, 8f, -10f);
+
+    [Header("Item Switch Animation")]
+    [SerializeField, Min(0.05f)] private float switchDuration = 0.24f;
+
+    [SerializeField] private Vector3 switchStartOffset =
+        new Vector3(0.025f, -0.12f, -0.04f);
+
+    [SerializeField] private Vector3 switchStartEuler =
+        new Vector3(10f, -8f, 8f);
+
+    [SerializeField, Min(0f)] private float switchPopHeight = 0.025f;
+    [SerializeField, Min(0f)] private float scalePulse = 0.025f;
+
+    [Header("Held Item Sway")]
+    [SerializeField] private bool enableSway = true;
+
+    [Tooltip("Local position offset per degree of camera movement.")]
+    [SerializeField, Min(0f)] private float swayPositionAmount = 0.0012f;
+
+    [SerializeField, Min(0f)] private float maxSwayPosition = 0.025f;
+
+    [Tooltip("Item tilt per degree of camera movement.")]
+    [SerializeField, Min(0f)] private float swayRotationAmount = 0.35f;
+
+    [SerializeField, Min(0f)] private float maxSwayRotation = 4f;
+    [SerializeField, Min(0.01f)] private float swayResponsiveness = 12f;
+
+    [Header("Drop Collision Safety")]
+    [Tooltip(
+        "Environment layers only. Exclude Player and held-item layers."
+    )]
+    [SerializeField] private LayerMask dropObstacleLayers = ~0;
+
+    [Tooltip("Approximate clearance needed by a dropped item.")]
+    [SerializeField, Min(0.01f)] private float dropClearanceRadius = 0.12f;
+
+    [SerializeField, Min(0f)] private float dropSurfacePadding = 0.03f;
+
+    [Header("Inventory Audio")]
+    [Tooltip("Use a dedicated AudioSource with Spatial Blend set to 0.")]
+    [SerializeField] private AudioSource feedbackSource;
+
+    [SerializeField] private AudioClip pickupClip;
+    [SerializeField] private AudioClip switchClip;
+    [SerializeField] private AudioClip dropClip;
+    [SerializeField] private AudioClip placementClip;
+    [SerializeField] private AudioClip inventoryFullClip;
+
+    [SerializeField, Range(0f, 1f)] private float feedbackVolume = 0.7f;
+
+    [SerializeField, Min(0f)]
+    private float inventoryFullFeedbackCooldown = 0.4f;
+
+    [Header("Inventory Events")]
+    [SerializeField] private UnityEvent onItemPickedUp = new UnityEvent();
+    [SerializeField] private UnityEvent onItemSwitched = new UnityEvent();
+    [SerializeField] private UnityEvent onItemDropped = new UnityEvent();
+    [SerializeField] private UnityEvent onItemPlaced = new UnityEvent();
+    [SerializeField] private UnityEvent onInventoryFull = new UnityEvent();
+
+    private InputActionAsset inputActions;
+    private Transform cameraTransform;
+    private FirstPersonController playerController;
 
     private InputAction interactAction;
     private InputAction dropAction;
@@ -42,11 +112,35 @@ public sealed class PlayerInventory : MonoBehaviour
         new List<CarryableItem>(6);
 
     private int selectedItemIndex = -1;
+    private int skillCapacityBonus;
+    private bool initialized;
 
-    private CarryableItem animatingItem;
-    private Vector3 heldBaseLocalPosition;
-    private Vector3 heldBaseLocalScale;
-    private float swapAnimationTime;
+    private CustomPassVolume overlayVolume;
+
+    private enum HeldAnimation
+    {
+        None,
+        Pickup,
+        Switch
+    }
+
+    private CarryableItem presentedItem;
+    private HeldAnimation heldAnimation;
+    private float animationTime;
+
+    // Captured after ShowInHand so item-specific held scales are preserved.
+    private Vector3 heldBasePosition;
+    private Quaternion heldBaseRotation;
+    private Vector3 heldBaseScale;
+
+    private Vector3 pickupStartWorldPosition;
+    private Quaternion pickupStartWorldRotation;
+
+    private Quaternion previousCameraRotation;
+    private Vector3 swayPosition;
+    private Vector3 swayEuler;
+
+    private float nextInventoryFullFeedbackTime;
 
     public int SelectedItemIndex => selectedItemIndex;
 
@@ -54,6 +148,14 @@ public sealed class PlayerInventory : MonoBehaviour
         inventoryCapacity + skillCapacityBonus;
 
     public int BaseInventoryCapacity => inventoryCapacity;
+
+    public InputActionAsset InputActions => inputActions;
+
+    public CarryableItem SelectedItem =>
+        selectedItemIndex >= 0 &&
+        selectedItemIndex < carriedItems.Count
+            ? carriedItems[selectedItemIndex]
+            : null;
 
     public Quaternion CameraLocalRotation =>
         CameraTransform != null
@@ -64,7 +166,7 @@ public sealed class PlayerInventory : MonoBehaviour
     {
         get
         {
-            // Allows access even if another component's Awake runs first.
+            // Allows access before this component's Awake has run.
             if (cameraTransform == null)
             {
                 if (playerController == null)
@@ -78,14 +180,6 @@ public sealed class PlayerInventory : MonoBehaviour
         }
     }
 
-    public InputActionAsset InputActions => inputActions;
-
-    public CarryableItem SelectedItem =>
-        selectedItemIndex >= 0 &&
-        selectedItemIndex < carriedItems.Count
-            ? carriedItems[selectedItemIndex]
-            : null;
-
     private void Awake()
     {
         playerController = GetComponent<FirstPersonController>();
@@ -96,9 +190,8 @@ public sealed class PlayerInventory : MonoBehaviour
         if (inputActions == null || cameraTransform == null)
         {
             Debug.LogError(
-                "FirstPersonController needs an Input Actions asset " +
-                "and a valid player Camera Transform. " +
-                "PlayerInventory uses those same references.",
+                "PlayerInventory requires FirstPersonController to provide " +
+                "an Input Actions asset and a valid Camera Transform.",
                 this
             );
 
@@ -111,17 +204,9 @@ public sealed class PlayerInventory : MonoBehaviour
         InputActionMap playerMap =
             inputActions.FindActionMap("Player", false);
 
-        interactAction = playerMap != null
-            ? playerMap.FindAction("Interact", false)
-            : null;
-
-        dropAction = playerMap != null
-            ? playerMap.FindAction("Drop", false)
-            : null;
-
-        cycleItemsAction = playerMap != null
-            ? playerMap.FindAction("CycleItems", false)
-            : null;
+        interactAction = playerMap?.FindAction("Interact", false);
+        dropAction = playerMap?.FindAction("Drop", false);
+        cycleItemsAction = playerMap?.FindAction("CycleItems", false);
 
         if (interactAction == null ||
             dropAction == null ||
@@ -138,13 +223,22 @@ public sealed class PlayerInventory : MonoBehaviour
         }
 
         SetupHeldItemOverlay();
+        initialized = true;
     }
 
     private void OnEnable()
     {
-        interactAction?.Enable();
-        dropAction?.Enable();
-        cycleItemsAction?.Enable();
+        if (!initialized)
+            return;
+
+        interactAction.Enable();
+        dropAction.Enable();
+        cycleItemsAction.Enable();
+
+        if (overlayVolume != null)
+            overlayVolume.enabled = true;
+
+        UpdateSelectedItemView(HeldAnimation.None);
     }
 
     private void OnDisable()
@@ -153,41 +247,45 @@ public sealed class PlayerInventory : MonoBehaviour
         dropAction?.Disable();
         cycleItemsAction?.Disable();
 
-        ResetHeldItemPop();
+        FinishHeldPresentation();
+
+        if (overlayVolume != null)
+            overlayVolume.enabled = false;
     }
 
     private void Update()
     {
-        UpdateHeldItemPop();
-
-        if (playerController != null && playerController.PowersMenuOpen)
+        if (!initialized || cameraTransform == null)
             return;
 
-        if (carriedItems.Count == 0)
-            selectedItemIndex = -1;
+        RemoveMissingItems();
+
+        if (playerController.PowersMenuOpen || Time.timeScale <= 0f)
+            return;
 
         CycleSelectedItem();
 
-        if (SelectedItem != null &&
-            dropAction != null &&
-            dropAction.WasPressedThisFrame())
+        if (SelectedItem != null && dropAction.WasPressedThisFrame())
         {
-            Vector3 dropPosition =
-                cameraTransform.position +
-                cameraTransform.forward * dropForwardDistance -
-                Vector3.up * dropDownOffset;
-
-            SelectedItem.Drop(dropPosition);
-            RemoveSelectedItem();
+            DropSelectedItem();
             return;
         }
 
-        if (interactAction == null ||
-            !interactAction.WasPressedThisFrame())
-        {
-            return;
-        }
+        if (interactAction.WasPressedThisFrame())
+            TryInteract();
+    }
 
+    private void LateUpdate()
+    {
+        if (!initialized || cameraTransform == null)
+            return;
+
+        // Apply presentation after normal Update camera movement.
+        UpdateHeldPresentation();
+    }
+
+    private void TryInteract()
+    {
         if (!Physics.Raycast(
                 cameraTransform.position,
                 cameraTransform.forward,
@@ -199,20 +297,31 @@ public sealed class PlayerInventory : MonoBehaviour
             return;
         }
 
-        if (SelectedItem != null)
+        CarryableItem selected = SelectedItem;
+
+        if (selected != null)
         {
             PlacementSpot spot =
                 hit.collider.GetComponentInParent<PlacementSpot>();
 
-            if (spot != null && spot.TryPlace(SelectedItem))
+            if (spot != null)
             {
-                RemoveSelectedItem();
-                return;
+                // Release presentation before placement can change parenting.
+                FinishHeldPresentation();
+
+                if (spot.TryPlace(selected))
+                {
+                    RemoveSelectedItem();
+
+                    PlayFeedback(placementClip);
+                    onItemPlaced?.Invoke();
+                    return;
+                }
+
+                // Placement failed: resume presenting the selected item.
+                UpdateSelectedItemView(HeldAnimation.None);
             }
         }
-
-        if (carriedItems.Count >= InventoryCapacity)
-            return;
 
         CarryableItem item =
             hit.collider.GetComponentInParent<CarryableItem>();
@@ -220,40 +329,117 @@ public sealed class PlayerInventory : MonoBehaviour
         if (item == null || carriedItems.Contains(item))
             return;
 
+        // Only report capacity feedback when looking at a carryable item.
+        if (carriedItems.Count >= InventoryCapacity)
+        {
+            if (Time.unscaledTime >= nextInventoryFullFeedbackTime)
+            {
+                nextInventoryFullFeedbackTime =
+                    Time.unscaledTime + inventoryFullFeedbackCooldown;
+
+                PlayFeedback(inventoryFullClip);
+                onInventoryFull?.Invoke();
+            }
+
+            return;
+        }
+
+        // Preserve the original world pose before ShowInHand reparents it.
+        Vector3 startPosition = item.transform.position;
+        Quaternion startRotation = item.transform.rotation;
+
         carriedItems.Add(item);
         selectedItemIndex = carriedItems.Count - 1;
 
-        UpdateSelectedItemView();
+        UpdateSelectedItemView(
+            HeldAnimation.Pickup,
+            startPosition,
+            startRotation
+        );
+
+        PlayFeedback(pickupClip);
+        onItemPickedUp?.Invoke();
+    }
+
+    private void DropSelectedItem()
+    {
+        CarryableItem item = SelectedItem;
+
+        if (item == null)
+            return;
+
+        Vector3 dropPosition = GetDropPosition();
+
+        // Essential: release the transform reference BEFORE Drop.
+        // Otherwise a subsequent inventory refresh could overwrite
+        // the dropped item's new world position.
+        FinishHeldPresentation();
+
+        item.Drop(dropPosition);
+        RemoveSelectedItem();
+
+        PlayFeedback(dropClip);
+        onItemDropped?.Invoke();
+    }
+
+    private Vector3 GetDropPosition()
+    {
+        Vector3 origin = cameraTransform.position;
+
+        Vector3 desiredPosition =
+            origin +
+            cameraTransform.forward * dropForwardDistance -
+            Vector3.up * dropDownOffset;
+
+        Vector3 displacement = desiredPosition - origin;
+        float distance = displacement.magnitude;
+
+        if (distance <= 0.001f)
+            return desiredPosition;
+
+        Vector3 direction = displacement / distance;
+
+        if (Physics.SphereCast(
+                origin,
+                dropClearanceRadius,
+                direction,
+                out RaycastHit hit,
+                distance,
+                dropObstacleLayers,
+                QueryTriggerInteraction.Ignore))
+        {
+            // SphereCast distance already accounts for the sphere radius.
+            float safeDistance = Mathf.Max(
+                0f,
+                hit.distance - dropSurfacePadding
+            );
+
+            return origin + direction * safeDistance;
+        }
+
+        return desiredPosition;
     }
 
     private void CycleSelectedItem()
     {
-        if (selectedItemIndex < 0 ||
-            carriedItems.Count == 0 ||
-            cycleItemsAction == null)
-        {
+        if (selectedItemIndex < 0 || carriedItems.Count <= 1)
             return;
-        }
 
         float scroll = cycleItemsAction.ReadValue<Vector2>().y;
 
-        if (scroll > 0.1f)
-        {
-            selectedItemIndex =
-                (selectedItemIndex - 1 + carriedItems.Count) %
-                carriedItems.Count;
-        }
-        else if (scroll < -0.1f)
-        {
-            selectedItemIndex =
-                (selectedItemIndex + 1) % carriedItems.Count;
-        }
-        else
-        {
+        if (Mathf.Abs(scroll) <= 0.1f)
             return;
-        }
 
-        UpdateSelectedItemView();
+        int direction = scroll > 0f ? -1 : 1;
+
+        selectedItemIndex =
+            (selectedItemIndex + direction + carriedItems.Count) %
+            carriedItems.Count;
+
+        UpdateSelectedItemView(HeldAnimation.Switch);
+
+        PlayFeedback(switchClip);
+        onItemSwitched?.Invoke();
     }
 
     private void RemoveSelectedItem()
@@ -270,13 +456,43 @@ public sealed class PlayerInventory : MonoBehaviour
             ? -1
             : Mathf.Min(selectedItemIndex, carriedItems.Count - 1);
 
-        UpdateSelectedItemView();
+        UpdateSelectedItemView(HeldAnimation.Switch);
     }
 
-    private void UpdateSelectedItemView()
+    private void RemoveMissingItems()
     {
-        // Restore any previous item's transform before switching.
-        ResetHeldItemPop();
+        bool changed = false;
+
+        // Preserve selection when an earlier inventory item is destroyed.
+        for (int i = carriedItems.Count - 1; i >= 0; i--)
+        {
+            if (carriedItems[i] != null)
+                continue;
+
+            carriedItems.RemoveAt(i);
+
+            if (i < selectedItemIndex)
+                selectedItemIndex--;
+
+            changed = true;
+        }
+
+        if (!changed)
+            return;
+
+        selectedItemIndex = carriedItems.Count == 0
+            ? -1
+            : Mathf.Clamp(selectedItemIndex, 0, carriedItems.Count - 1);
+
+        UpdateSelectedItemView(HeldAnimation.Switch);
+    }
+
+    private void UpdateSelectedItemView(
+        HeldAnimation animation,
+        Vector3 pickupPosition = default,
+        Quaternion pickupRotation = default)
+    {
+        FinishHeldPresentation();
 
         for (int i = 0; i < carriedItems.Count; i++)
         {
@@ -301,53 +517,292 @@ public sealed class PlayerInventory : MonoBehaviour
 
         CarryableItem selected = SelectedItem;
 
-        if (selected != null)
-        {
-            animatingItem = selected;
-            heldBaseLocalPosition = selected.transform.localPosition;
-            heldBaseLocalScale = selected.transform.localScale;
-            swapAnimationTime = 0f;
-        }
-    }
-
-    private void UpdateHeldItemPop()
-    {
-        if (animatingItem == null)
+        if (selected == null)
             return;
 
-        float duration = Mathf.Max(0.01f, swapAnimationDuration);
-        swapAnimationTime += Time.unscaledDeltaTime;
+        presentedItem = selected;
 
-        float t = Mathf.Clamp01(swapAnimationTime / duration);
+        Transform itemTransform = selected.transform;
 
-        // Ease the animation in and out so it doesn't snap at either end.
-        float easedT = Mathf.SmoothStep(0f, 1f, t);
-        float pulse = Mathf.Sin(easedT * Mathf.PI);
+        heldBasePosition = itemTransform.localPosition;
+        heldBaseRotation = itemTransform.localRotation;
+        heldBaseScale = itemTransform.localScale;
 
-        Transform itemTransform = animatingItem.transform;
+        heldAnimation = animation;
+        animationTime = 0f;
 
-        itemTransform.localPosition =
-            heldBaseLocalPosition +
-            Vector3.up * (swapPopHeight * pulse);
+        pickupStartWorldPosition = pickupPosition;
+        pickupStartWorldRotation = pickupRotation;
 
-        itemTransform.localScale =
-            heldBaseLocalScale * (1f + swapScalePulse * pulse);
+        ResetSway();
 
-        if (t >= 1f)
-            ResetHeldItemPop();
+        // Apply the initial pose immediately to avoid a teleport frame.
+        ApplyHeldPose();
     }
 
-    private void ResetHeldItemPop()
+    private void UpdateHeldPresentation()
     {
-        if (animatingItem != null)
+        if (presentedItem == null)
+            return;
+
+        // Never manipulate an item that is no longer selected.
+        if (presentedItem != SelectedItem)
         {
-            Transform itemTransform = animatingItem.transform;
-            itemTransform.localPosition = heldBaseLocalPosition;
-            itemTransform.localScale = heldBaseLocalScale;
+            presentedItem = null;
+            heldAnimation = HeldAnimation.None;
+            animationTime = 0f;
+            return;
         }
 
-        animatingItem = null;
-        swapAnimationTime = 0f;
+        bool menuOpen = playerController.PowersMenuOpen;
+        float dt = menuOpen ? 0f : Time.deltaTime;
+
+        UpdateSway(dt);
+
+        if (heldAnimation != HeldAnimation.None)
+        {
+            animationTime += dt;
+
+            float duration = heldAnimation == HeldAnimation.Pickup
+                ? pickupDuration
+                : switchDuration;
+
+            if (animationTime >= Mathf.Max(0.05f, duration))
+                heldAnimation = HeldAnimation.None;
+        }
+
+        ApplyHeldPose();
+    }
+
+    private void ApplyHeldPose()
+    {
+        if (presentedItem == null)
+            return;
+
+        Transform itemTransform = presentedItem.transform;
+        Transform parent = itemTransform.parent;
+
+        Vector3 position = heldBasePosition;
+        Quaternion rotation = heldBaseRotation;
+        float pulse = 0f;
+
+        if (heldAnimation == HeldAnimation.Pickup)
+        {
+            float t = Mathf.Clamp01(
+                animationTime / Mathf.Max(0.05f, pickupDuration)
+            );
+
+            float travelFraction =
+                Mathf.Clamp(pickupTravelFraction, 0.5f, 0.95f);
+
+            if (t < travelFraction)
+            {
+                float travelT = t / travelFraction;
+                float easedT = Mathf.SmoothStep(0f, 1f, travelT);
+
+                // Recalculate the destination as the camera moves.
+                Vector3 targetWorldPosition = parent != null
+                    ? parent.TransformPoint(heldBasePosition)
+                    : heldBasePosition;
+
+                Quaternion targetWorldRotation = parent != null
+                    ? parent.rotation * heldBaseRotation
+                    : heldBaseRotation;
+
+                Vector3 worldPosition = Vector3.Lerp(
+                    pickupStartWorldPosition,
+                    targetWorldPosition,
+                    easedT
+                );
+
+                // A smooth arc with zero extra displacement at each end.
+                float arc = Mathf.Sin(travelT * Mathf.PI);
+                arc *= arc;
+
+                worldPosition +=
+                    Vector3.up * (arc * pickupArcHeight);
+
+                Quaternion worldRotation = Quaternion.Slerp(
+                    pickupStartWorldRotation,
+                    targetWorldRotation,
+                    easedT
+                );
+
+                worldRotation *= Quaternion.Euler(
+                    pickupTilt * arc
+                );
+
+                position = parent != null
+                    ? parent.InverseTransformPoint(worldPosition)
+                    : worldPosition;
+
+                rotation = parent != null
+                    ? Quaternion.Inverse(parent.rotation) * worldRotation
+                    : worldRotation;
+            }
+            else
+            {
+                float landingT =
+                    (t - travelFraction) / (1f - travelFraction);
+
+                // Soft landing bounce with zero velocity at both ends.
+                float bounce = Mathf.Sin(landingT * Mathf.PI);
+                bounce *= bounce;
+
+                position +=
+                    Vector3.up * (pickupLandingBounce * bounce);
+
+                pulse = bounce;
+            }
+        }
+        else if (heldAnimation == HeldAnimation.Switch)
+        {
+            float t = Mathf.Clamp01(
+                animationTime / Mathf.Max(0.05f, switchDuration)
+            );
+
+            float easedT = Mathf.SmoothStep(0f, 1f, t);
+            float remaining = 1f - easedT;
+
+            pulse = Mathf.Sin(t * Mathf.PI);
+            pulse *= pulse;
+
+            position += switchStartOffset * remaining;
+            position += Vector3.up * (switchPopHeight * pulse);
+
+            rotation *= Quaternion.Euler(
+                switchStartEuler * remaining
+            );
+        }
+
+        // Gradually introduce sway during pickup.
+        float swayWeight = heldAnimation == HeldAnimation.Pickup
+            ? Mathf.SmoothStep(
+                0f,
+                1f,
+                Mathf.Clamp01(
+                    animationTime / Mathf.Max(0.05f, pickupDuration)
+                )
+            )
+            : 1f;
+
+        itemTransform.localPosition =
+            position + swayPosition * swayWeight;
+
+        itemTransform.localRotation =
+            rotation * Quaternion.Euler(swayEuler * swayWeight);
+
+        itemTransform.localScale =
+            heldBaseScale * (1f + scalePulse * pulse);
+    }
+
+    private void UpdateSway(float dt)
+    {
+        Quaternion currentRotation = cameraTransform.rotation;
+
+        Quaternion delta =
+            Quaternion.Inverse(previousCameraRotation) * currentRotation;
+
+        previousCameraRotation = currentRotation;
+
+        // Keep tracking the camera during pause without advancing sway.
+        if (dt <= 0f)
+            return;
+
+        Vector3 targetPosition = Vector3.zero;
+        Vector3 targetEuler = Vector3.zero;
+
+        if (enableSway)
+        {
+            Vector3 angles = delta.eulerAngles;
+
+            float pitch = Mathf.DeltaAngle(0f, angles.x);
+            float yaw = Mathf.DeltaAngle(0f, angles.y);
+
+            // Normalize to a 60 FPS reference so strength is less
+            // dependent on frame rate.
+            float frameNormalization =
+                1f / Mathf.Max(dt * 60f, 0.001f);
+
+            pitch *= frameNormalization;
+            yaw *= frameNormalization;
+
+            targetPosition = Vector3.ClampMagnitude(
+                new Vector3(-yaw, pitch, 0f) * swayPositionAmount,
+                maxSwayPosition
+            );
+
+            targetEuler = new Vector3(
+                Mathf.Clamp(
+                    -pitch * swayRotationAmount,
+                    -maxSwayRotation,
+                    maxSwayRotation
+                ),
+                Mathf.Clamp(
+                    yaw * swayRotationAmount,
+                    -maxSwayRotation,
+                    maxSwayRotation
+                ),
+                Mathf.Clamp(
+                    -yaw * swayRotationAmount * 0.5f,
+                    -maxSwayRotation,
+                    maxSwayRotation
+                )
+            );
+        }
+
+        float blend = 1f - Mathf.Exp(-swayResponsiveness * dt);
+
+        swayPosition = Vector3.Lerp(
+            swayPosition,
+            targetPosition,
+            blend
+        );
+
+        swayEuler = Vector3.Lerp(
+            swayEuler,
+            targetEuler,
+            blend
+        );
+    }
+
+    private void ResetSway()
+    {
+        swayPosition = Vector3.zero;
+        swayEuler = Vector3.zero;
+
+        if (cameraTransform != null)
+            previousCameraRotation = cameraTransform.rotation;
+    }
+
+    private void FinishHeldPresentation()
+    {
+        CarryableItem previousItem = presentedItem;
+
+        // Release ownership first. Inventory refreshes must not restore
+        // an item's old hand-space transform after it is dropped/placed.
+        presentedItem = null;
+        heldAnimation = HeldAnimation.None;
+        animationTime = 0f;
+
+        if (previousItem != null)
+        {
+            Transform itemTransform = previousItem.transform;
+
+            itemTransform.localPosition = heldBasePosition;
+            itemTransform.localRotation = heldBaseRotation;
+            itemTransform.localScale = heldBaseScale;
+        }
+
+        ResetSway();
+    }
+
+    private void PlayFeedback(AudioClip clip)
+    {
+        if (feedbackSource == null || clip == null)
+            return;
+
+        feedbackSource.PlayOneShot(clip, feedbackVolume);
     }
 
     public List<string> GetCarriedItemIds()
@@ -365,7 +820,7 @@ public sealed class PlayerInventory : MonoBehaviour
 
     public bool IsCarrying(CarryableItem item)
     {
-        return carriedItems.Contains(item);
+        return item != null && carriedItems.Contains(item);
     }
 
     public void RestoreInventoryCapacity(int capacity)
@@ -384,7 +839,7 @@ public sealed class PlayerInventory : MonoBehaviour
         int savedSelectedIndex,
         Dictionary<string, CarryableItem> itemsById)
     {
-        ResetHeldItemPop();
+        FinishHeldPresentation();
         carriedItems.Clear();
 
         if (itemIds != null && itemsById != null)
@@ -409,13 +864,10 @@ public sealed class PlayerInventory : MonoBehaviour
 
         selectedItemIndex = carriedItems.Count == 0
             ? -1
-            : Mathf.Clamp(
-                savedSelectedIndex,
-                0,
-                carriedItems.Count - 1
-            );
+            : Mathf.Clamp(savedSelectedIndex, 0, carriedItems.Count - 1);
 
-        UpdateSelectedItemView();
+        // Save restoration should not replay pickup feedback.
+        UpdateSelectedItemView(HeldAnimation.None);
     }
 
     public void RestoreCameraLocalRotation(Quaternion localRotation)
@@ -426,14 +878,11 @@ public sealed class PlayerInventory : MonoBehaviour
             return;
 
         if (playerController != null)
-        {
-            // Updates both the actual camera rotation and cameraPitch.
             playerController.RestoreCameraRotation(localRotation);
-        }
         else
-        {
             viewTransform.localRotation = localRotation;
-        }
+
+        ResetSway();
     }
 
     private void SetupHeldItemOverlay()
@@ -456,15 +905,13 @@ public sealed class PlayerInventory : MonoBehaviour
 
         passObject.transform.SetParent(transform, false);
 
-        CustomPassVolume volume =
-            passObject.AddComponent<CustomPassVolume>();
-
-        volume.isGlobal = true;
-        volume.injectionPoint =
+        overlayVolume = passObject.AddComponent<CustomPassVolume>();
+        overlayVolume.isGlobal = true;
+        overlayVolume.injectionPoint =
             CustomPassInjectionPoint.BeforePostProcess;
 
         HeldItemOverlayPass overlayPass =
-            volume.AddPassOfType<HeldItemOverlayPass>();
+            overlayVolume.AddPassOfType<HeldItemOverlayPass>();
 
         overlayPass.layerMask = 1 << overlayLayer;
     }
