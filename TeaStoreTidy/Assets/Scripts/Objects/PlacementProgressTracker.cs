@@ -27,22 +27,10 @@ public enum SkillPerkEffect
 }
 
 [Serializable]
-public sealed class SkillPerk
-{
-    public string name = "New Perk";
-    [TextArea] public string description;
-    [Min(1)] public int pointsRequired = 1;
-    public SkillPerkEffect effect;
-    [Min(1)] public int effectAmount = 1;
-    [Tooltip("Value per unlock: seconds (Scent duration/recovery, Sprint stamina), world units (Scent range/Sprint speed), targets (Extra Trail), or stamina per second (Sprint recharge).")]
-    [Min(0f)] public float effectValue = 1f;
-}
-
-[Serializable]
 public sealed class SkillTreeDefinition
 {
     public string name = "General";
-    [Tooltip("Perk 1 unlocks once. Perks 2 onward repeat in order forever.")]
+    [Tooltip("Drag perk assets in unlock order. The first unlocks once; later perks repeat in order.")]
     public SkillPerk[] perks;
     [Tooltip("Assign a row instance placed in the scene. The tracker updates it without creating copies.")]
     public SkillTreeProgressView progressView;
@@ -72,8 +60,8 @@ public sealed class PlacementProgressTracker : MonoBehaviour
     private RectTransform sortingMenu;
     private TextMeshProUGUI sortingProgressText;
     private readonly Dictionary<string, ItemProgressCounts> itemProgress = new Dictionary<string, ItemProgressCounts>();
-    private readonly Dictionary<string, SkillProgressCounts> skillProgress =
-        new Dictionary<string, SkillProgressCounts>(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, SkillUpgradeProgression.TreeProgress> skillProgress =
+        new Dictionary<string, SkillUpgradeProgression.TreeProgress>(StringComparer.OrdinalIgnoreCase);
     private readonly List<SkillTreeProgressView> skillViews = new List<SkillTreeProgressView>();
     private readonly List<string> sortedItemTags = new List<string>();
     private readonly StringBuilder sortingTextBuilder = new StringBuilder();
@@ -199,31 +187,15 @@ public sealed class PlacementProgressTracker : MonoBehaviour
         RefreshSkillProgress();
     }
 
-    private sealed class SkillProgressCounts
-    {
-        public int completed;
-    }
-
     private void RefreshSkillProgress()
     {
-        skillProgress.Clear();
-        if (placementSpots != null)
-        {
-            foreach (PlacementSpot spot in placementSpots)
-            {
-                if (spot == null)
-                    continue;
-                string tree = spot.SkillTree;
-                if (!skillProgress.ContainsKey(tree))
-                {
-                    skillProgress.Add(tree, new SkillProgressCounts());
-                }
-                if (spot.IsComplete)
-                    skillProgress[tree].completed += spot.SkillPointsOnComplete;
-            }
-        }
-
-        ApplyPerkEffects();
+        skillProgress = SkillUpgradeProgression.CalculateProgress(placementSpots, skillTrees);
+        SkillUpgradeProgression.ApplyEffects(
+            skillTrees,
+            skillProgress,
+            FindAnyObjectByType<PlayerInventory>(),
+            FindAnyObjectByType<ScentTrailPower>(),
+            playerController);
         foreach (SkillTreeProgressView view in skillViews)
         {
             if (view == null)
@@ -231,10 +203,9 @@ public sealed class PlacementProgressTracker : MonoBehaviour
             SkillTreeDefinition tree = FindTree(view.TreeName);
             if (tree == null)
                 continue;
-            skillProgress.TryGetValue(tree.name.Trim(), out SkillProgressCounts progress);
-            GetPerkProgress(tree, progress != null ? progress.completed : 0,
-                out int firstUnlocks, out int repeatUnlocks, out _);
-            view.SetProgress(firstUnlocks > 0, repeatUnlocks);
+            skillProgress.TryGetValue(tree.name.Trim(), out SkillUpgradeProgression.TreeProgress progress);
+            view.SetProgress(progress != null && progress.firstUnlocks > 0,
+                progress != null ? progress.repeatUnlocks : 0);
         }
     }
 
@@ -253,75 +224,6 @@ public sealed class PlacementProgressTracker : MonoBehaviour
         }
     }
 
-    private void ApplyPerkEffects()
-    {
-        int inventoryBonus = 0;
-        bool scentUnlocked = false;
-        float scentDurationBonus = 0f;
-        float scentRangeBonus = 0f;
-        float scentCooldownReduction = 0f;
-        int scentExtraTrails = 0;
-        float sprintStaminaBonus = 0f;
-        float sprintRechargeBonus = 0f;
-        float sprintSpeedBonus = 0f;
-        if (skillTrees != null)
-        {
-            foreach (SkillTreeDefinition tree in skillTrees)
-            {
-                if (tree == null || string.IsNullOrWhiteSpace(tree.name) || tree.perks == null || tree.perks.Length == 0)
-                    continue;
-                skillProgress.TryGetValue(tree.name.Trim(), out SkillProgressCounts progress);
-                int points = progress != null ? progress.completed : 0;
-                GetPerkProgress(tree, points, out int first, out int repeats, out _);
-                for (int i = 0; i < tree.perks.Length; i++)
-                {
-                    SkillPerk perk = tree.perks[i];
-                    if (perk == null)
-                        continue;
-                    int unlocked = i == 0 ? first : CountPerkUnlocks(tree, repeats, i);
-                    if (perk.effect == SkillPerkEffect.IncreaseInventoryCapacity)
-                        inventoryBonus += unlocked * Mathf.Max(1, perk.effectAmount);
-                    else if (unlocked > 0)
-                    {
-                        float value = Mathf.Max(0f, perk.effectValue) * unlocked;
-                        switch (perk.effect)
-                        {
-                            case SkillPerkEffect.UnlockScentTrail: scentUnlocked = true; break;
-                            case SkillPerkEffect.ScentEffectDuration: scentDurationBonus += value; break;
-                            case SkillPerkEffect.ScentRange: scentRangeBonus += value; break;
-                            case SkillPerkEffect.ScentRecoveryRate: scentCooldownReduction += value; break;
-                            case SkillPerkEffect.ScentExtraTrail: scentExtraTrails += Mathf.RoundToInt(value); break;
-                            case SkillPerkEffect.SprintStamina: sprintStaminaBonus += value; break;
-                            case SkillPerkEffect.SprintRechargeRate: sprintRechargeBonus += value; break;
-                            case SkillPerkEffect.SprintSpeed: sprintSpeedBonus += value; break;
-                        }
-                    }
-                }
-            }
-        }
-
-        PlayerInventory inventory = FindAnyObjectByType<PlayerInventory>();
-        if (inventory != null)
-            inventory.SetSkillCapacityBonus(inventoryBonus);
-        ScentTrailPower scentTrail = FindAnyObjectByType<ScentTrailPower>();
-        if (scentTrail != null)
-        {
-            scentTrail.SetUnlocked(scentUnlocked);
-            scentTrail.SetUpgrades(scentDurationBonus, scentRangeBonus, scentCooldownReduction, scentExtraTrails);
-        }
-        if (playerController != null)
-            playerController.SetSprintUpgrades(sprintStaminaBonus, sprintRechargeBonus, sprintSpeedBonus);
-    }
-
-    private static int CountPerkUnlocks(SkillTreeDefinition tree, int repeatUnlocks, int perkIndex)
-    {
-        int loopLength = tree.perks.Length - 1;
-        int firstOccurrence = perkIndex - 1;
-        return repeatUnlocks <= firstOccurrence
-            ? 0
-            : 1 + (repeatUnlocks - 1 - firstOccurrence) / loopLength;
-    }
-
     private SkillTreeDefinition FindTree(string treeName)
     {
         if (skillTrees == null)
@@ -332,30 +234,6 @@ public sealed class PlacementProgressTracker : MonoBehaviour
                 return tree;
         return null;
     }
-
-    private static void GetPerkProgress(SkillTreeDefinition tree, int points, out int firstUnlocks,
-        out int repeatUnlocks, out int pointsToNext)
-    {
-        SkillPerk first = tree.perks[0];
-        int firstCost = first != null ? Mathf.Max(1, first.pointsRequired) : 1;
-        firstUnlocks = points >= firstCost ? 1 : 0;
-        repeatUnlocks = 0;
-        pointsToNext = firstUnlocks == 0 ? firstCost - points : 0;
-        if (firstUnlocks == 0 || tree.perks.Length <= 1)
-            return;
-
-        int remaining = points - firstCost;
-        int index = 1;
-        while (tree.perks[index] != null && remaining >= Mathf.Max(1, tree.perks[index].pointsRequired))
-        {
-            remaining -= Mathf.Max(1, tree.perks[index].pointsRequired);
-            repeatUnlocks++;
-            index = index == tree.perks.Length - 1 ? 1 : index + 1;
-        }
-        pointsToNext = GetPerkCost(tree.perks[index]) - remaining;
-    }
-
-    private static int GetPerkCost(SkillPerk perk) => perk != null ? Mathf.Max(1, perk.pointsRequired) : 1;
 
     private void RefreshProgress()
     {

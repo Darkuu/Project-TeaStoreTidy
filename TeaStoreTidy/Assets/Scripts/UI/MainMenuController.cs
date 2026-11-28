@@ -190,7 +190,7 @@ public sealed class MainMenuController : MonoBehaviour
         if (map == null) return;
 
         // Keep keyboard/mouse and gamepad controls in distinct, user-selectable tabs.
-        string[] actionNames = { "Move", "Look", "Interact", "Drop", "CycleItems", "Jump", "Sprint", "ScentTrail" };
+        string[] actionNames = { "Move", "Look", "Interact", "Drop", "CycleItems", "Jump", "Sprint", "ScentTrail", "Pause" };
         foreach (string actionName in actionNames)
         {
             InputAction action = map.FindAction(actionName, false);

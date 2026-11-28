@@ -93,6 +93,7 @@ public sealed class PauseMenuController : MonoBehaviour
     // and completion callback to prevent navigation during rebinding.
     private bool rebindInProgress;
     private int rebindFinishedFrame = -1;
+    private InputAction pauseAction;
 
     private int lastStateChangeFrame = -1;
     private int lastNavigationFrame = -1;
@@ -219,8 +220,26 @@ public sealed class PauseMenuController : MonoBehaviour
 
         InputBindingPersistence.Apply(inputActions);
 
+        InputActionMap playerMap = inputActions != null
+            ? inputActions.FindActionMap("Player", false)
+            : null;
+        pauseAction = playerMap != null
+            ? playerMap.FindAction("Pause", false)
+            : null;
+        if (pauseAction == null)
+            Debug.LogWarning(
+                "The input asset has no Player/Pause action; Escape will still pause the game.",
+                this);
+        else
+            pauseAction.Enable();
+
         BuildRebindRows();
         ShowBindingTab(false);
+    }
+
+    private void OnEnable()
+    {
+        pauseAction?.Enable();
     }
 
     private bool ValidateSettingsPanel()
@@ -275,8 +294,11 @@ public sealed class PauseMenuController : MonoBehaviour
         if (instance != this || NavigationBlocked)
             return;
 
-        if (Keyboard.current == null ||
-            !Keyboard.current.escapeKey.wasPressedThisFrame ||
+        bool pausePressed = pauseAction != null
+            ? pauseAction.WasPressedThisFrame()
+            : Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame;
+
+        if (!pausePressed ||
             lastNavigationFrame == Time.frameCount)
         {
             return;
@@ -300,6 +322,8 @@ public sealed class PauseMenuController : MonoBehaviour
     {
         if (instance != this)
             return;
+
+        pauseAction?.Disable();
 
         if (isPaused)
             ApplyPauseState(false);
@@ -582,7 +606,7 @@ public sealed class PauseMenuController : MonoBehaviour
 
         string[] actionNames =
         {
-            "Move", "Look", "Interact", "Drop",
+            "Move", "Look", "Interact", "Drop", "Pause",
             "CycleItems", "Jump", "Sprint", "ScentTrail"
         };
 
@@ -742,6 +766,7 @@ public sealed class PauseMenuController : MonoBehaviour
 
         switch (actionName)
         {
+            case "Pause": return "Pause / Back";
             case "Interact": return "Interact / Pick Up / Place";
             case "Drop": return "Drop Item";
             case "CycleItems": return "Change Held Item";

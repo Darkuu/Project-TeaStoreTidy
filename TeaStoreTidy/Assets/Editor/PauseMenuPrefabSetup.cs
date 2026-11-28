@@ -15,6 +15,7 @@ public static class PauseMenuPrefabSetup
         var canvasObject = new GameObject("Pause Menu", typeof(RectTransform), typeof(Canvas), typeof(CanvasScaler), typeof(GraphicRaycaster));
         try
         {
+            canvasObject.transform.localScale = Vector3.one;
             Canvas canvas = canvasObject.GetComponent<Canvas>();
             canvas.renderMode = RenderMode.ScreenSpaceOverlay;
             canvas.sortingOrder = 100;

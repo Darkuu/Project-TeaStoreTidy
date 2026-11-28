@@ -5581,58 +5581,22 @@ MonoBehaviour:
   legacyProgressText: {fileID: 0}
   skillTrees:
   - name: Scent
+
     perks:
-    - name: Unlock Scent Trail
-      description: Unlock the Scent Trail ability.
-      pointsRequired: 1
-      effect: 2
-      effectAmount: 1
-      effectValue: 1
-    - name: Effect Duration
-      description: Keep each scent trail visible longer.
-      pointsRequired: 1
-      effect: 3
-      effectAmount: 1
-      effectValue: 5
-    - name: Range
-      description: Search farther for matching objects.
-      pointsRequired: 1
-      effect: 4
-      effectAmount: 1
-      effectValue: 5
-    - name: Recovery Rate
-      description: Reduce Scent Trail cooldown by five seconds.
-      pointsRequired: 1
-      effect: 5
-      effectAmount: 1
-      effectValue: 5
-    - name: Extra Trail
-      description: Lead to one additional closest object.
-      pointsRequired: 1
-      effect: 6
-      effectAmount: 1
-      effectValue: 1
+    - {fileID: 11400000, guid: 85cc8f4d51e24980a645c9c86582cb41, type: 2}
+    - {fileID: 11400000, guid: 5ad5573bd9de461395742f5573cbd203, type: 2}
+    - {fileID: 11400000, guid: 75fcbe9faf89425889e48b2cf640ea19, type: 2}
+    - {fileID: 11400000, guid: d553cf10490e40b59ca5308412634bbe, type: 2}
+    - {fileID: 11400000, guid: e8fb9c1501bc467f9718eb539d8c06ca, type: 2}
+
     progressView: {fileID: 2120083675}
   - name: Sprint
+
     perks:
-    - name: Stamina
-      description: Add two seconds of sprint stamina.
-      pointsRequired: 1
-      effect: 7
-      effectAmount: 1
-      effectValue: 2
-    - name: Recharge Rate
-      description: Recover stamina faster.
-      pointsRequired: 1
-      effect: 8
-      effectAmount: 1
-      effectValue: 0.5
-    - name: Running Speed
-      description: Increase sprint speed.
-      pointsRequired: 1
-      effect: 9
-      effectAmount: 1
-      effectValue: 0.5
+    - {fileID: 11400000, guid: ba570565f90b4146b9334b4ad80ee8f5, type: 2}
+    - {fileID: 11400000, guid: e199ac8811da4c3f88e8c2ccf14e5891, type: 2}
+    - {fileID: 11400000, guid: 89b6cf4907154e63854931533c42d828, type: 2}
+
     progressView: {fileID: 2056431287}
 --- !u!1 &1895913136
 GameObject:

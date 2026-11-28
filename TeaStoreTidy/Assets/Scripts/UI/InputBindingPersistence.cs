@@ -11,6 +11,25 @@ public static class InputBindingPersistence
         if (actions == null) return;
         string json = PlayerPrefs.GetString(PreferencesKey, string.Empty);
         if (!string.IsNullOrEmpty(json))
-            actions.LoadBindingOverridesFromJson(json);
+        {
+            try
+            {
+                actions.LoadBindingOverridesFromJson(json, true);
+            }
+            catch (System.Exception exception)
+            {
+                Debug.LogWarning(
+                    $"Saved key bindings could not be loaded and were reset: {exception.Message}");
+                PlayerPrefs.DeleteKey(PreferencesKey);
+                PlayerPrefs.Save();
+            }
+        }
+    }
+
+    public static void Save(InputActionAsset actions)
+    {
+        if (actions == null) return;
+        PlayerPrefs.SetString(PreferencesKey, actions.SaveBindingOverridesAsJson());
+        PlayerPrefs.Save();
     }
 }

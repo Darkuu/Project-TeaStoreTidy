@@ -15,6 +15,7 @@ public sealed class RebindRow : MonoBehaviour
     private InputAction action;
     private int bindingIndex;
     private Action<string> report;
+    private bool actionWasEnabled;
 
     public void Initialize(InputActionAsset actionAsset, InputAction inputAction, int index, string label, Action<string> status)
     {
@@ -32,6 +33,7 @@ public sealed class RebindRow : MonoBehaviour
     private void BeginRebind()
     {
         if (action == null || rebindButton == null || bindingIndex >= action.bindings.Count) return;
+        actionWasEnabled = action.enabled;
         rebindButton.interactable = false;
         if (currentBindingLabel != null) currentBindingLabel.text = "Press a key...";
         action.Disable();
@@ -40,7 +42,7 @@ public sealed class RebindRow : MonoBehaviour
             .OnComplete(operation =>
             {
                 operation.Dispose();
-                action.Enable();
+                RestoreActionState();
                 rebindButton.interactable = true;
                 SaveOverrides();
                 UpdateBindingLabel();
@@ -49,7 +51,7 @@ public sealed class RebindRow : MonoBehaviour
             .OnCancel(operation =>
             {
                 operation.Dispose();
-                action.Enable();
+                RestoreActionState();
                 rebindButton.interactable = true;
                 UpdateBindingLabel();
                 report?.Invoke("Rebinding cancelled.");
@@ -57,11 +59,18 @@ public sealed class RebindRow : MonoBehaviour
             .Start();
     }
 
+    private void RestoreActionState()
+    {
+        if (action == null) return;
+        if (actionWasEnabled)
+            action.Enable();
+        else
+            action.Disable();
+    }
+
     private void SaveOverrides()
     {
-        if (asset == null) return;
-        PlayerPrefs.SetString("InputBindingOverrides", asset.SaveBindingOverridesAsJson());
-        PlayerPrefs.Save();
+        InputBindingPersistence.Save(asset);
     }
 
     private void UpdateBindingLabel()
